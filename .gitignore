@@ -1,0 +1,27 @@
+# ============================================================
+# Personal / local-only files — never push these.
+# ============================================================
+
+# Real IDs, email, store list, personal events live here.
+# The placeholder CONFIG in NoteToSelf.js is what gets pushed.
+Config.js
+
+# Filled-in copies of the config workbook. Only the sanitized
+# NoteToSelf_Config_Template.xlsx belongs in the repo; anything
+# with real sheet IDs, real store names, or family birthdays
+# stays local.
+NoteToSelf_Config*.xlsx
+!NoteToSelf_Config_Template.xlsx
+* - Copy.xlsx
+*_filled.xlsx
+*_personal.xlsx
+
+# Local project tracking (describes my setup, not the tool).
+PROJECT.md
+STATE.md
+TODO.md
+
+# Office / OS temp files
+~$*
+.DS_Store
+Thumbs.db
