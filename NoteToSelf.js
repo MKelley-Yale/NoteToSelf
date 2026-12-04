@@ -1,6 +1,24 @@
 // ============================================================
-// NOTE TO SELF CAPTURE SCRIPT v4.3 — Google Apps Script
+// NOTE TO SELF CAPTURE SCRIPT v4.4 — Google Apps Script
 // ============================================================
+// NEW IN v4.4 (vs v4.3):
+//   • SINGLE GROCERIES TAB: Replaced individual store tabs with a
+//     single "Groceries" tab containing three columns:
+//       Done (checkbox) | Store | Item
+//
+//   • ORGANIZED BY STORE: The Groceries tab is sorted alphabetically
+//     by store, then by item, with distinct color coding per store.
+//
+//   • STORE RECOGNITION:
+//     - In incoming messages, store can be indicated with square brackets
+//       anywhere on an item (e.g. buy: [costco] granola bars).
+//     - Words defined in the Stores tab of the Config sheet (and their
+//       triggers) are recognized as stores without brackets anytime
+//       buy: is used (e.g. buy: granola bars costco, buy: costco granola bars).
+//     - Leading prepositions like "at" or "from" are cleanly stripped
+//       (e.g. buy: granola bars from costco).
+//     - Items with no specified store default to "General".
+//
 // NEW IN v4.3 (vs v4.2):
 //   • Daily digest REINSTATED. runDaily() now sends two separate
 //     emails at DIGEST_HOUR:
@@ -78,7 +96,7 @@
 //      DIGEST_EMAIL (or blank), ALLOWLIST.
 //   2. Set CONFIG_SHEET_ID below to your Config sheet ID.
 //   3. Run initTodoSheet()  ONCE to create TO DO sheet tabs.
-//   4. Run initGrocerySheet() ONCE to create grocery store tabs.
+//   4. Run initGrocerySheet() ONCE to create the Groceries tab.
 //   5. Run setupTriggers()   ONCE to install processing triggers.
 //
 // MESSAGE ROUTING:
@@ -141,7 +159,8 @@ const CONFIG = {
   PROJECTS_TAB: "PROJECTS",
   GENERAL_TAB:  "GENERAL NOTES",
   READ_TAB:     "READ AND WATCH LIST",
-  GIFT_TAB:     "GIFT TRACKING",
+  GIFT_TAB:      "GIFT TRACKING",
+  GROCERIES_TAB: "Groceries",
 
   // Default store name (must match a Store row in the Stores tab)
   GROCERIES_DEFAULT_STORE: "General",
@@ -152,7 +171,8 @@ const CONFIG = {
   // ---- Hardcoded tab title colors ----------------------------
   TODO_COLOR:     "#e3f2fd",
   PROJECTS_COLOR: "#fce4ec",
-  GENERAL_COLOR:  "#e8f5e9",
+  GENERAL_COLOR:   "#e8f5e9",
+  GROCERIES_COLOR: "#c8e6c9",
   READ_COLOR:     "#e0f7fa",
   GIFT_COLOR:     "#e8eaf6",
 
@@ -414,6 +434,10 @@ function cleanCheckedItems() {
     // Every tab in the grocery sheet, not just configured stores —
     // brackets can create ad-hoc store tabs (v4.2).
     grocerySS.getSheets().forEach(s => cleanCheckedRowsFromSheet(grocerySS, s.getName(), 3));
+    const groceriesSheet = grocerySS.getSheetByName(CONFIG.GROCERIES_TAB);
+    if (groceriesSheet) {
+      sortAndColorGroceriesSheet(groceriesSheet);
+    }
   }
 
   // TO DO sheet
@@ -1446,80 +1470,130 @@ function recolorSheetRows(sheet, dataStartRow, numCols) {
 
 
 // ============================================================
-// GROCERY (unchanged from v3.5)
+// GROCERY (v4.4 — Single Groceries Tab, Store Organization)
 // ============================================================
 function addGroceryItemToSheet(ss, storeName, itemText) {
-  const sheet = getOrCreateStoreSheet(ss, storeName);
-  sheet.appendRow([false, itemText]);
-  recolorSheetRows(sheet, 3, 2);
+  const sheet = getOrCreateGroceriesTab(ss);
+  sheet.appendRow([false, storeName, itemText]);
+  sortAndColorGroceriesSheet(sheet);
 }
 
-function getOrCreateStoreSheet(ss, storeName) {
-  let sheet = ss.getSheetByName(storeName);
-
-  // Case-insensitive tab reuse so [costco] / [Costco] / [COSTCO]
-  // never spawn duplicate store tabs.
+function getOrCreateGroceriesTab(ss) {
+  let sheet = ss.getSheetByName(CONFIG.GROCERIES_TAB);
   if (!sheet) {
-    const wanted = String(storeName).toLowerCase().replace(/[^a-z0-9]/g, "");
-    const match = ss.getSheets().find(s =>
-      s.getName().toLowerCase().replace(/[^a-z0-9]/g, "") === wanted);
-    if (match) sheet = match;
-  }
-
-  if (!sheet) {
-    sheet = ss.insertSheet(storeName);
-    const storeIndex = CONFIG.STORES.findIndex(s =>
-      String(s.name).toLowerCase() === String(storeName).toLowerCase());
-    // Ad-hoc stores (created from a bracket) keep cycling the
-    // palette rather than all sharing one color.
-    const colorIndex = storeIndex >= 0 ? storeIndex : ss.getSheets().length - 1;
-    const titleColor = CONFIG.STORE_HEADER_COLORS[colorIndex % CONFIG.STORE_HEADER_COLORS.length];
-    const isFoodstuff = String(storeName).toLowerCase() === "foodstuff to use";
-    const numCols = isFoodstuff ? 4 : 2;
-    const headers = isFoodstuff
-      ? ["Done", "Item", "Use By Date", "Date Added"]
-      : ["Done", "Item"];
-
-    const titleRange = sheet.getRange(1, 1, 1, numCols);
+    sheet = ss.insertSheet(CONFIG.GROCERIES_TAB);
+    const titleRange = sheet.getRange(1, 1, 1, 3);
     titleRange.merge();
-    titleRange.setValue(storeName);
-    titleRange.setBackground(titleColor);
+    titleRange.setValue(CONFIG.GROCERIES_TAB);
+    titleRange.setBackground(CONFIG.GROCERIES_COLOR);
     titleRange.setFontWeight("bold");
     titleRange.setFontSize(14);
     titleRange.setHorizontalAlignment("center");
     titleRange.setVerticalAlignment("middle");
     sheet.setRowHeight(1, 40);
 
-    const headerRange = sheet.getRange(2, 1, 1, numCols);
-    headerRange.setValues([headers]);
+    const headerRange = sheet.getRange(2, 1, 1, 3);
+    headerRange.setValues([["Done", "Store", "Item"]]);
     headerRange.setBackground(CONFIG.HEADER_ROW_COLOR);
     headerRange.setFontWeight("bold");
 
     sheet.setColumnWidth(1, 60);
-    if (isFoodstuff) {
-      sheet.setColumnWidth(2, 320);
-      sheet.setColumnWidth(3, 120);
-      sheet.setColumnWidth(4, 110);
-    } else {
-      sheet.setColumnWidth(2, 400);
-    }
+    sheet.setColumnWidth(2, 150);
+    sheet.setColumnWidth(3, 400);
     sheet.setFrozenRows(2);
-    sheet.setTabColor(titleColor);
+    sheet.setTabColor(CONFIG.GROCERIES_COLOR);
   }
   return sheet;
+}
+
+function getOrCreateFoodstuffTab(ss) {
+  const tabName = "Foodstuff To Use";
+  let sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+    const titleRange = sheet.getRange(1, 1, 1, 4);
+    titleRange.merge();
+    titleRange.setValue(tabName);
+    titleRange.setBackground("#dcedc8");
+    titleRange.setFontWeight("bold");
+    titleRange.setFontSize(14);
+    titleRange.setHorizontalAlignment("center");
+    titleRange.setVerticalAlignment("middle");
+    sheet.setRowHeight(1, 40);
+
+    const headerRange = sheet.getRange(2, 1, 1, 4);
+    headerRange.setValues([["Done", "Item", "Use By Date", "Date Added"]]);
+    headerRange.setBackground(CONFIG.HEADER_ROW_COLOR);
+    headerRange.setFontWeight("bold");
+
+    sheet.setColumnWidth(1, 60);
+    sheet.setColumnWidth(2, 320);
+    sheet.setColumnWidth(3, 120);
+    sheet.setColumnWidth(4, 110);
+    sheet.setFrozenRows(2);
+    sheet.setTabColor("#dcedc8");
+  }
+  return sheet;
+}
+
+// Single Groceries tab: 3 columns (Done | Store | Item).
+// Organized by store: sorted alphabetically by store (case-insensitive),
+// then by item (case-insensitive).
+// Each store receives a distinct background color band.
+function sortAndColorGroceriesSheet(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 3) return;
+
+  const numRows = lastRow - 2;
+  const dataRange = sheet.getRange(3, 1, numRows, 3);
+  const data = dataRange.getValues();
+
+  data.sort((a, b) => {
+    const storeA = String(a[1] || "").toLowerCase();
+    const storeB = String(b[1] || "").toLowerCase();
+    if (storeA !== storeB) {
+      return storeA.localeCompare(storeB);
+    }
+    const itemA = String(a[2] || "").toLowerCase();
+    const itemB = String(b[2] || "").toLowerCase();
+    return itemA.localeCompare(itemB);
+  });
+  dataRange.setValues(data);
+
+  const storeColorMap = {};
+  const storeOrder = [];
+  data.forEach(row => {
+    const key = String(row[1] || "").toLowerCase().trim();
+    if (!key) return;
+    if (!storeColorMap.hasOwnProperty(key)) {
+      storeColorMap[key] = CONFIG.STORE_HEADER_COLORS[storeOrder.length % CONFIG.STORE_HEADER_COLORS.length];
+      storeOrder.push(key);
+    }
+  });
+
+  const rowBgs = data.map(row => {
+    const key = String(row[1] || "").toLowerCase().trim();
+    const color = (key && storeColorMap[key]) ? storeColorMap[key] : CONFIG.ROW_COLOR_ODD;
+    return [color, color, color];
+  });
+  dataRange.setBackgrounds(rowBgs);
+
+  sheet.getRange(3, 1, numRows, 1)
+    .setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
 }
 
 function initGrocerySheet() {
   loadConfig_();
   const ss = SpreadsheetApp.openById(CONFIG.GROCERIES_SHEET_ID);
-  CONFIG.STORES.forEach(store => getOrCreateStoreSheet(ss, store.name));
+  getOrCreateGroceriesTab(ss);
+  getOrCreateFoodstuffTab(ss);
   const defaultSheet = ss.getSheetByName("Sheet1");
   if (defaultSheet && defaultSheet.getLastRow() === 0) ss.deleteSheet(defaultSheet);
   Logger.log("Grocery sheet initialized.");
 }
 
 function addFoodstuffItem(ss, itemText, useByDate, messageDate) {
-  const sheet = getOrCreateStoreSheet(ss, "Foodstuff To Use");
+  const sheet = getOrCreateFoodstuffTab(ss);
   const addedDate = Utilities.formatDate(messageDate, Session.getScriptTimeZone(), "MM/dd/yy");
   sheet.appendRow([false, itemText, useByDate || "", addedDate]);
   sortFoodstuffSheet(sheet);
@@ -1545,14 +1619,14 @@ function sortFoodstuffSheet(sheet) {
 // Resolve a [bracketed] store tag to a configured store name.
 // Matches the store's own name AND any of its shorthand triggers,
 // case-insensitively. An unrecognized tag is returned title-cased
-// and becomes its own new store tab.
+// and is stored in the Store column.
 function resolveStoreName_(rawTag) {
   const tag = String(rawTag || "").trim();
   if (!tag) return CONFIG.GROCERIES_DEFAULT_STORE;
   const key = tag.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!key) return CONFIG.GROCERIES_DEFAULT_STORE;
 
-  for (const store of CONFIG.STORES) {
+  for (const store of (CONFIG.STORES || [])) {
     if (String(store.name).toLowerCase().replace(/[^a-z0-9]/g, "") === key) return store.name;
     for (const trigger of (store.triggers || [])) {
       if (String(trigger).toLowerCase().replace(/[^a-z0-9]/g, "") === key) return store.name;
@@ -1563,8 +1637,8 @@ function resolveStoreName_(rawTag) {
 
 // Split a "buy:" message into { storeName, cleanItem } pairs.
 // Store precedence, per item:
-//   1. a [bracket] anywhere in that item        (v4.2)
-//   2. a trailing shorthand trigger on that item
+//   1. a [bracket] anywhere in that item
+//   2. a store name or trigger recognized in that item (from Config Stores tab)
 //   3. a trailing shorthand trigger as the last comma token,
 //      which applies to every item in the message
 //   4. the default store
@@ -1574,9 +1648,9 @@ function parseGroceryItems(text) {
 
   const lastToken = parts[parts.length - 1].toLowerCase();
   let storeFromSuffix = null;
-  for (const store of CONFIG.STORES) {
-    for (const trigger of store.triggers) {
-      if (lastToken === trigger.toLowerCase()) { storeFromSuffix = store.name; break; }
+  for (const store of (CONFIG.STORES || [])) {
+    for (const trigger of (store.triggers || [])) {
+      if (lastToken === String(trigger).toLowerCase()) { storeFromSuffix = store.name; break; }
     }
     if (storeFromSuffix) break;
   }
@@ -1597,20 +1671,84 @@ function parseGroceryItems(text) {
 }
 
 function detectStore(text) {
-  const lower = text.toLowerCase().trim();
-  for (const store of CONFIG.STORES) {
-    for (const trigger of store.triggers) {
-      const pattern = new RegExp(`[\\s\\-]+${escapeRegex(trigger)}\\s*$`, 'i');
-      if (pattern.test(lower)) {
-        return { storeName: store.name, cleanItem: text.replace(pattern, '').trim() };
+  const raw = String(text || "").trim();
+  if (!raw) return { storeName: CONFIG.GROCERIES_DEFAULT_STORE, cleanItem: "" };
+
+  const defaultStore = CONFIG.GROCERIES_DEFAULT_STORE || "General";
+  const candidates = [];
+
+  for (const store of (CONFIG.STORES || [])) {
+    if (String(store.name).toLowerCase() === "foodstuff to use") continue;
+    const tokens = (store.triggers || []).slice();
+    if (!tokens.some(t => String(t).toLowerCase() === String(store.name).toLowerCase())) {
+      tokens.push(store.name);
+    }
+    for (const tok of tokens) {
+      const t = String(tok || "").trim();
+      if (t) {
+        candidates.push({
+          token: t,
+          storeName: store.name,
+          isDefault: String(store.name).toLowerCase() === defaultStore.toLowerCase()
+        });
       }
     }
   }
-  return { storeName: CONFIG.GROCERIES_DEFAULT_STORE, cleanItem: text.trim() };
+
+  candidates.sort((a, b) => b.token.length - a.token.length);
+
+  // 1. Check end of string: e.g. "granola bars costco", "granola bars at costco", "granola bars - costco"
+  for (const c of candidates) {
+    const pattern = new RegExp('(?:[\\s\\-]+|^)(?:at\\s+|from\\s+)?' + escapeRegex(c.token) + '\\s*$', 'i');
+    const match = raw.match(pattern);
+    if (match && match.index !== undefined) {
+      const clean = raw.slice(0, match.index).replace(/^[\s:,;-]+|[\s:,;-]+$/g, '').trim();
+      if (clean) return { storeName: c.storeName, cleanItem: clean };
+    }
+  }
+
+  // 2. Check start of string: e.g. "costco granola bars", "costco: granola bars", "at costco granola bars"
+  for (const c of candidates) {
+    const sep = c.isDefault ? '(?:\\s*[:\\-]\\s*)' : '(?:\\s*[:\\-]\\s*|\\s+)';
+    const pattern = new RegExp('^\\s*(?:at\\s+|from\\s+)?' + escapeRegex(c.token) + sep, 'i');
+    const match = raw.match(pattern);
+    if (match) {
+      const clean = raw.slice(match[0].length).replace(/^[\s:,;-]+|[\s:,;-]+$/g, '').trim();
+      if (clean) return { storeName: c.storeName, cleanItem: clean };
+    }
+  }
+
+  // 3. Check "at <store>" or "from <store>" in middle: e.g. "granola bars from costco for kids"
+  for (const c of candidates) {
+    const pattern = new RegExp('(?:[\\s\\-]+)(?:at|from)\\s+' + escapeRegex(c.token) + '(?:\\s+|$)', 'i');
+    const match = raw.match(pattern);
+    if (match && match.index !== undefined) {
+      const clean = (raw.slice(0, match.index) + ' ' + raw.slice(match.index + match[0].length))
+        .replace(/\\s{2,}/g, ' ')
+        .replace(/^[\s:,;-]+|[\s:,;-]+$/g, '')
+        .trim();
+      if (clean) return { storeName: c.storeName, cleanItem: clean };
+    }
+  }
+
+  // 4. Standalone word match anywhere for non-default stores
+  for (const c of candidates) {
+    if (c.isDefault) continue;
+    const pattern = new RegExp('(?:^|\\s+)' + escapeRegex(c.token) + '(?:\\s+|$|[.,;!])', 'i');
+    const match = raw.match(pattern);
+    if (match && match.index !== undefined) {
+      const clean = (raw.slice(0, match.index) + ' ' + raw.slice(match.index + match[0].length))
+        .replace(/\\s{2,}/g, ' ')
+        .replace(/^[\s:,;-]+|[\s:,;-]+$/g, '')
+        .trim();
+      if (clean) return { storeName: c.storeName, cleanItem: clean };
+    }
+  }
+
+  return { storeName: defaultStore, cleanItem: raw };
 }
 
 function escapeRegex(str) { return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-
 
 // ============================================================
 // GIFT TRACKING (unchanged from v3.5)
